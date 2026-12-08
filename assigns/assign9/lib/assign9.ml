@@ -245,6 +245,7 @@ let rec type_pat (p : Pattern.t) (ty : Type.t) : (Ctxt.t, Ty_error.t) result =
   | Int _, ty -> Error (Wrong_type (Int, ty))
   | Bool _, Bool -> Ok Ctxt.empty
   | Bool _, ty -> Error (Wrong_type (Bool, ty))
+<<<<<<< HEAD
   | Var x, ty -> Ok (Ctxt.singleton x ty)
   | Nil, List _ -> Ok Ctxt.empty
   | Nil, ty -> Error (Unexpected_list_pat ty)
@@ -253,6 +254,12 @@ let rec type_pat (p : Pattern.t) (ty : Type.t) : (Ctxt.t, Ty_error.t) result =
      let* ctxt2 = type_pat p2 (List ty) in
      let* _ = guard (Ctxt.disjoint ctxt1 ctxt2) Ty_error.Bound_several_times in
      Ok (Ctxt.merge ctxt1 ctxt2)
+=======
+  | Var x, ty -> assert false (* TODO *)
+  | Nil, List _ -> assert false (* TODO *)
+  | Nil, ty -> assert false (* TODO *)
+  | Cons (p1, p2), List ty -> assert false (* TODO *)
+>>>>>>> upstream/main
   | Cons (_, _), ty -> Error (Unexpected_list_pat ty)
 
 let rec type_of ctxt (e : Expr.t) : (Type.t, Ty_error.t) result =
@@ -266,9 +273,13 @@ let rec type_of ctxt (e : Expr.t) : (Type.t, Ty_error.t) result =
      let* ty' = type_of ctxt es in
      let* _ = expected_ty (List ty) ty' in
      Ok (Type.List ty)
+<<<<<<< HEAD
   | Fun (x, in_ty, e) ->
      let* out_ty = type_of (Ctxt.add x in_ty ctxt) e in
      Ok (Type.Fun (in_ty, out_ty))
+=======
+  | Fun (x, in_ty, e) -> assert false (* TODO *)
+>>>>>>> upstream/main
   | App (e1, e2) ->
      let* e1_ty = type_of ctxt e1 in
      let* in_ty, out_ty = is_fun e1_ty in
@@ -282,6 +293,7 @@ let rec type_of ctxt (e : Expr.t) : (Type.t, Ty_error.t) result =
      let* e3_ty = type_of ctxt e3 in
      let* _ = expected_ty e2_ty e3_ty in
      Ok e3_ty
+<<<<<<< HEAD
   | Bop (op, e1, e2) ->
      let* e1_ty = type_of ctxt e1 in
      let* _ = expected_ty Int e1_ty in
@@ -322,6 +334,11 @@ let rec type_of ctxt (e : Expr.t) : (Type.t, Ty_error.t) result =
           let* ty = type_arm arm in
           type_arms ty arms
      end
+=======
+  | Bop (op, e1, e2) -> assert false (* TODO *)
+  | Let (x, ty, e1, e2) -> assert false (* TODO *)
+  | Match (e, arms) -> assert false (* TODO *)
+>>>>>>> upstream/main
 
 module Value = struct
   type t =
@@ -357,6 +374,7 @@ end
 
 let rec matches (v : Value.t) (p : Pattern.t) : Env.t option =
   match v, p with
+<<<<<<< HEAD
   | _, Wildcard -> Some Env.empty
   | _, Var x -> Some (Env.add x v Env.empty)
   | Int n, Int m when n = m -> Some Env.empty
@@ -369,6 +387,9 @@ let rec matches (v : Value.t) (p : Pattern.t) : Env.t option =
        | _ -> None
      end
   | _ -> None
+=======
+  | _ -> None (* TODO *)
+>>>>>>> upstream/main
 
 exception Match_failure
 
@@ -377,6 +398,7 @@ let rec eval (env : Env.t) (e : Expr.t) : Value.t =
     | Value.Bool b -> b
     | _ -> assert false
   in
+<<<<<<< HEAD
   let int = function
     | Value.Int n -> n
     | _ -> assert false
@@ -385,6 +407,16 @@ let rec eval (env : Env.t) (e : Expr.t) : Value.t =
     | Value.Clos (env, x, e, name) -> env, x, e, name
     | _ -> assert false
   in
+=======
+  (* let int = function *)
+  (*   | Value.Int n -> n *)
+  (*   | _ -> assert false *)
+  (* in *)
+  (* let clos = function *)
+  (*   | Value.Clos (env, x, e, name) -> env, x, e, name *)
+  (*   | _ -> assert false *)
+  (* in *)
+>>>>>>> upstream/main
   match e with
   | Int n -> Int n
   | Bool b -> Bool b
@@ -400,6 +432,7 @@ let rec eval (env : Env.t) (e : Expr.t) : Value.t =
      eval (Env.add f (Value.Clos (env, x, e1, Some f)) env) e2
   | Let (x, _, e1, e2) ->
      eval (Env.add x (eval env e1) env) e2
+<<<<<<< HEAD
   | Bop (op, e1, e2) ->
      let n1 = int (eval env e1) in
      let n2 = int (eval env e2) in
@@ -425,6 +458,10 @@ let rec eval (env : Env.t) (e : Expr.t) : Value.t =
        | Some f_name -> Env.add f_name f fenv
      in
      eval (Env.add x v2 fenv) body
+=======
+  | Bop (op, e1, e2) -> assert false (* TODO *)
+  | App (e1, e2) -> assert false (* TODO *)
+>>>>>>> upstream/main
   | Match (e, arms) ->
      let v = eval env e in
      let eval_arm (p, e) =
