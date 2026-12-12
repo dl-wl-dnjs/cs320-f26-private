@@ -379,8 +379,160 @@ let rec type_of_expr
   (*    ) *)
   (*    | Error e -> Error e *)
   (* ) *)
-  | _ -> assert false (* TODO *)
+  | Unit -> Ok (Type.unit (), sol)
+  | Bool _ -> Ok (Type.bool (), sol)
+  | Int _ -> Ok (Type.int (), sol)
+  | Negate e1 ->
+     let* e1_ty, sol = type_of_expr ctxt e1 sol in
+     let* sol = Unifier.unify e1.meta e1_ty (Type.int ()) sol in
+     Ok (Type.int (), sol)
+  | Bop (op, e1, e2) -> (
+    let* e1_ty, sol = type_of_expr ctxt e1 sol in
+    let* e2_ty, sol = type_of_expr ctxt e2 sol in
+    let both ty_in ty_out =
+      let* sol = Unifier.unify e1.meta e1_ty ty_in sol in
+      let* sol = Unifier.unify e2.meta e2_ty ty_in sol in
+      Ok (ty_out, sol)
+    in
+    match op.bop with
+    | Bop.Add | Bop.Sub | Bop.Mul | Bop.Div | Bop.Mod ->
+       both (Type.int ()) (Type.int ())
+    | Bop.And | Bop.Or ->
+       both (Type.bool ()) (Type.bool ())
+    | Bop.Eq | Bop.Neq | Bop.Lt | Bop.Lte | Bop.Gt | Bop.Gte ->
+       both (Type.int ()) (Type.bool ())
+    | Bop.Cons ->
+       let* sol = Unifier.unify e2.meta (Type.list () e1_ty) e2_ty sol in
+       Ok (e2_ty, sol)
+  )
+  
+  | Tuple es ->
+     let* tys, sol = type_of_exprs ctxt es sol in
+     Ok (Type.tuple () tys, sol)
+  | Assert { Expr.expr = Bool false; _ } -> Ok (Type.fresh_param (), sol)
+  | Assert e1 ->
+     let* e1_ty, sol = type_of_expr ctxt e1 sol in
+     let* sol = Unifier.unify e1.meta e1_ty (Type.bool ()) sol in
+     Ok (Type.unit (), sol)
+  | List_lit [] -> Ok (Type.list () (Type.fresh_param ()), sol)
+  | List_lit (e1 :: es) ->
+     let* e1_ty, sol = type_of_expr ctxt e1 sol in
+     let* sol = type_of_exprs_eq ctxt es e1_ty sol in
+     Ok (Type.list () e1_ty, sol)
 
+    | Constr (name, arg) -> (
+    let* ty =
+      match Ctxt.find_opt name.name ctxt with
+      | Some sch -> Ok (Type_scheme.instantiate sch)
+      | None -> Error (Error.unbound_constr name.meta name.name)
+    in
+    match ty.ty, arg with
+    | Fun (arg_ty, adt_ty), Some e1 ->
+       let* e1_ty, sol = type_of_expr ctxt e1 sol in
+       let* sol = Unifier.unify e1.meta arg_ty e1_ty sol in
+       Ok (adt_ty, sol)
+    | Fun _, None -> Error (Error.constr_expected_arg name.meta name.name)
+    | _, Some _ -> Error (Error.constr_unexpected_arg name.meta name.name)
+    | _, None -> Ok (ty, sol)
+  )
+  | Fun (args, body) ->
+     let* arg_tys, new_bindings, sol = type_of_args ctxt args sol in
+     let* body_ty, sol = type_of_expr (Ctxt.merge ctxt new_bindings) body sol in
+     Ok (Type.fun_ () arg_tys body_ty, sol)
+  | App (f, es) ->
+     let* f_ty, sol = type_of_expr ctxt f sol in
+     let* es_tys, sol = type_of_exprs ctxt es sol in
+     let alpha = Type.fresh_param () in
+     let* sol = Unifier.unify e.meta f_ty (Type.fun_ () es_tys alpha) sol in
+     Ok (alpha, sol)
+  | Let { is_rec = false; name; args; ty_annot; binding; body } ->
+      let* arg_tys, new_bindings, sol = type_of_pattern_list ctxt args sol in
+      let* binding_ty, sol = type_of_expr (Ctxt.merge ctxt new_bindings) binding sol in
+      let* sol =
+        match ty_annot with
+        | None -> Ok sol
+        | Some ty -> Unifier.unify binding.meta (Type.erase ty) binding_ty sol
+      in
+      let x_ty =
+        match arg_tys with
+        | [] -> binding_ty
+        | _ -> Type.fun_ () arg_tys binding_ty
+      in
+      let ctxt = Ctxt.add name.name (Type_scheme.of_type x_ty) ctxt in
+      type_of_expr ctxt body sol
+  | Let { is_rec = true; name; args; ty_annot; binding; body } ->
+      let* arg_tys, new_bindings, sol = type_of_pattern_list ctxt args sol in
+      let ty =
+        match ty_annot with
+        | None -> Type.fresh_param ()
+        | Some ty -> Type.erase ty
+      in
+      let x_ty =
+        match arg_tys with
+        | [] -> ty
+        | _ -> Type.fun_ () arg_tys ty
+      in
+      let ctxt_with_x = Ctxt.add name.name (Type_scheme.of_type x_ty) ctxt in
+      let* binding_ty, sol = type_of_expr (Ctxt.merge ctxt_with_x new_bindings) binding sol in
+      let* sol = Unifier.unify binding.meta ty binding_ty sol in
+      type_of_expr ctxt_with_x body sol
+  | Let_pat { pat; ty_annot; binding; body } ->
+      let* pat_ty, new_bindings, sol = type_of_pattern ctxt pat sol in
+      let* sol =
+        match ty_annot with
+        | None -> Ok sol
+        | Some ty -> Unifier.unify pat.meta (Type.erase ty) pat_ty sol
+      in
+      let* binding_ty, sol = type_of_expr ctxt binding sol in
+      let* sol = Unifier.unify binding.meta pat_ty binding_ty sol in
+      type_of_expr (Ctxt.merge ctxt new_bindings) body sol
+  | Match (e, arms) ->
+      let* e_ty, sol = type_of_expr ctxt e sol in
+      (
+      match arms with
+      | [] -> Error (Error.dummy "nothing to match")
+      | (p1, body1)::rest ->
+        let* p1_ty, bindings1, sol = type_of_pattern ctxt p1 sol in
+        let* sol = Unifier.unify p1.meta e_ty p1_ty sol in
+        let* ty, sol =
+          type_of_expr (Ctxt.merge ctxt bindings1) body1 sol
+        in
+        let rec loop arms sol =
+            match arms with
+            | [] -> Ok (ty, sol)
+            | (p, body) :: rest ->
+                let* p_ty, new_bindings, sol = type_of_pattern ctxt p sol in
+                let* sol = Unifier.unify p.meta e_ty p_ty sol in
+                let* arm_ty, sol = type_of_expr (Ctxt.merge ctxt new_bindings) body sol in
+                let* sol = Unifier.unify body.meta ty arm_ty sol in
+                loop rest sol
+        in
+        loop rest sol
+      )
+
+and type_of_exprs (ctxt : Ctxt.t) (es : Loc.t Expr.t list) (sol : Unifier.t)
+    : (unit Type.t list * Unifier.t, Error_msg.t) result =
+  match es with
+  | [] -> Ok ([], sol)
+  | e :: es ->
+     let* ty, sol = type_of_expr ctxt e sol in
+     let* tys, sol = type_of_exprs ctxt es sol in
+     Ok (ty :: tys, sol)
+
+and type_of_exprs_eq (ctxt : Ctxt.t) (es : Loc.t Expr.t list) (ty : unit Type.t) (sol : Unifier.t)
+    : (Unifier.t, Error_msg.t) result =
+  match es with
+  | [] -> Ok sol
+  | e :: es ->
+     let* e_ty, sol = type_of_expr ctxt e sol in
+     let* sol = Unifier.unify e.meta ty e_ty sol in
+     type_of_exprs_eq ctxt es ty sol
+
+and type_of_args (ctxt : Ctxt.t) (args : Loc.t Pattern.t list) (sol : Unifier.t)
+    : (unit Type.t list * Ctxt.t * Unifier.t, Error_msg.t) result =
+  match args with
+  | [] -> Ok ([], Ctxt.empty, sol)
+  | _ -> type_of_pattern_list ctxt args sol
 (* SEMANTICS ================================================================ *)
 
 module Value = struct
@@ -476,7 +628,110 @@ and matches_list (vs : Value.t list) (ps : Loc.t Pattern.t list) (env : Env.t) :
 
 let rec eval_expr (env : Env.t) (e : Loc.t Expr.t) : Value.t =
   match e.expr with
-  | _ -> assert false (* TODO *)
+  | Unit -> Value.Unit
+  | Bool b -> Value.Bool b
+  | Int n -> Value.Int n
+  | Var x -> Env.find x.name env
+  | Negate e1 -> (
+    match eval_expr env e1 with
+    | Value.Int n -> Value.Int (-n)
+    | _ -> assert false
+  )
+  | Bop ({ bop = And; _ }, e1, e2) -> (
+    match eval_expr env e1 with
+    | Value.Bool false -> Value.Bool false
+    | _ -> eval_expr env e2
+  )
+  | Bop ({ bop = Or; _ }, e1, e2) -> (
+    match eval_expr env e1 with
+    | Value.Bool true -> Value.Bool true
+    | _ -> eval_expr env e2
+  )
+  | Bop (op, e1, e2) -> (
+    let v1 = eval_expr env e1 in
+    let v2 = eval_expr env e2 in
+    match op.bop, v1, v2 with
+    | Add, Value.Int n1, Value.Int n2 -> Value.Int (n1 + n2)
+    | Sub, Value.Int n1, Value.Int n2 -> Value.Int (n1 - n2)
+    | Mul, Value.Int n1, Value.Int n2 -> Value.Int (n1 * n2)
+    | (Div | Mod), _, Value.Int 0 -> raise (Div_by_zero e.meta)
+    | Div, Value.Int n1, Value.Int n2 -> Value.Int (n1 / n2)
+    | Mod, Value.Int n1, Value.Int n2 -> Value.Int (n1 mod n2)
+    | Eq, Value.Int n1, Value.Int n2 -> Value.Bool (n1 = n2)
+    | Neq, Value.Int n1, Value.Int n2 -> Value.Bool (n1 <> n2)
+    | Lt, Value.Int n1, Value.Int n2 -> Value.Bool (n1 < n2)
+    | Lte, Value.Int n1, Value.Int n2 -> Value.Bool (n1 <= n2)
+    | Gt, Value.Int n1, Value.Int n2 -> Value.Bool (n1 > n2)
+    | Gte, Value.Int n1, Value.Int n2 -> Value.Bool (n1 >= n2)
+    | Cons, v1, Value.List vs -> Value.List (v1 :: vs)
+    | _ -> assert false
+  )
+  | If (e1, e2, e3) -> (
+    match eval_expr env e1 with
+    | Value.Bool true -> eval_expr env e2
+    | Value.Bool false -> eval_expr env e3
+    | _ -> assert false
+  )
+    | Tuple es -> Value.Tuple (List.map (eval_expr env) es)
+  | List_lit es -> Value.List (List.map (eval_expr env) es)
+  | Assert e1 -> (
+    match eval_expr env e1 with
+    | Value.Bool true -> Value.Unit
+    | Value.Bool false -> raise (Assert_fail e.meta)
+    | _ -> assert false
+  )
+  | Constr (name, arg) -> Value.Constr (name.name, Option.map (eval_expr env) arg)
+  | Let_pat { pat; binding; body; _ } -> (
+    let v = eval_expr env binding in
+    match matches v pat env with
+    | Some new_env -> eval_expr new_env body
+    | None -> raise (Match_fail pat.meta)
+  )
+  | Match (scrut, arms) ->
+     let v = eval_expr env scrut in
+     let rec loop arms =
+       match arms with
+       | [] -> raise (Match_fail e.meta)
+       | (p, arm) :: rest -> (
+         match matches v p env with
+         | Some new_env -> eval_expr new_env arm
+         | None -> loop rest
+       )
+     in
+     loop arms
+    | Fun (args, body) -> Value.Clos { env; args; body; name = None }
+  | App (f, es) ->
+     let vf = eval_expr env f in
+     let vs = List.map (eval_expr env) es in
+     apply vf vs
+  | Let { is_rec; name; args; binding; body; _ } ->
+     let v =
+       match args with
+       | [] -> eval_expr env binding
+       | _ ->
+          Value.Clos
+            { env; args; body = binding; name = (if is_rec then Some name else None) }
+     in
+     eval_expr (Env.add name.name v env) body
+
+     and apply (f : Value.t) (vs : Value.t list) : Value.t =
+  match f, vs with
+  | _, [] -> f
+  | Value.Clos { env = clos_env; args = p :: ps; body; name }, v :: vs -> (
+    let clos_env =
+      match name with
+      | None -> clos_env
+      | Some x -> Env.add x.name f clos_env
+    in
+    match matches v p clos_env with
+    | None -> raise (Match_fail p.meta)
+    | Some new_env -> (
+      match ps with
+      | [] -> apply (eval_expr new_env body) vs
+      | _ -> apply (Value.Clos { env = new_env; args = ps; body; name = None }) vs
+    )
+  )
+  | _ -> assert false
 
 (* INTERPRETER ============================================================== *)
 
